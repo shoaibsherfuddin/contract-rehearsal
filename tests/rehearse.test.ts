@@ -64,6 +64,22 @@ test("shrinking stays with examples that work in the old version and fail in the
   }
 });
 
+test("shrinking stays with examples that the old version can handle", async () => {
+  const strict: Workflow = {
+    name: "strict",
+    given: { orders: 5 },
+    async run(api, { orders }) {
+      for (let i = 0; i < orders; i++) await api.post("/orders", { customer: "Ana", cents: 1 });
+      const first = (await api.get("/orders")).body.orders[0]?.id;
+      // With fewer than three orders both versions give up, and with the same words.
+      if (first !== 1 || orders < 3) throw new Error("no use");
+      return first;
+    },
+  };
+  const report = await rehearse(only(withChanges("newest-first"), strict), "old", "new");
+  assert.deepEqual(report.results[0]!.smallest!.given, { orders: 3 });
+});
+
 // Only the version with "gift-note" sends that field, so a workflow can act out a fault of the new one.
 const isNew = async (api: Api) => "gift_note" in (await api.post("/orders", { customer: "Ana", cents: 1 })).body;
 
