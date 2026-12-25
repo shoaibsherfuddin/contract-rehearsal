@@ -39,7 +39,7 @@ You need Node 20 or newer, on macOS or Linux. Everything stays on `127.0.0.1`.
 ```sh
 git clone https://github.com/shoaibsherfuddin/contract-rehearsal && cd contract-rehearsal
 npm ci
-npm run demo      # the output above, about 3 seconds; it exits with 1 because it finds problems
+npm run demo      # the output above, in a few seconds; it exits with 1 because it finds problems
 npm test
 npm run changes   # the table below
 ```
