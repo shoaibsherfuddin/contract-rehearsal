@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
@@ -12,7 +12,7 @@ import { play } from "../src/play.js";
 import { rehearse, type Result } from "../src/rehearse.js";
 import { responseCheck } from "../src/schema.js";
 import { shrink } from "../src/shrink.js";
-import type { Config, Json, Workflow } from "../src/types.js";
+import type { Api, Config, Json, Workflow } from "../src/types.js";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const example = await loadConfig(`${root}example/rehearsal.json`);
@@ -64,6 +64,41 @@ test("shrinking stays with examples that work in the old version and fail in the
   }
 });
 
+// Only the version with "gift-note" sends that field, so a workflow can act out a fault of the new one.
+const isNew = async (api: Api) => "gift_note" in (await api.post("/orders", { customer: "Ana", cents: 1 })).body;
+
+test("shrinking stays with a difference of the same kind at the same place", async () => {
+  const basket: Workflow = {
+    name: "basket",
+    given: { items: [5, 7, 9] },
+    async run(api, { items }) {
+      const faulty = await isNew(api);
+      const sum = (list: number[]) => list.reduce((a, b) => a + b, 0);
+      // The reported fault drops the last of three items. An empty basket has two other faults.
+      const charged = faulty && items.length >= 3 ? sum(items.slice(0, -1)) : sum(items);
+      if (faulty && !items.length) return { charged: null, fee: 1 };
+      return { charged, fee: 0 };
+    },
+  };
+  const report = await rehearse(only(withChanges("gift-note"), basket), "old", "new");
+  const small = report.results[0]!.smallest!;
+  assert.equal((small.given as { items: number[] }).items.length, 3);
+  assert.deepEqual(small.differences, ["charged: 1 -> 0"]);
+});
+
+test("shrinking may move a difference to another position in a list", async () => {
+  const rows: Workflow = {
+    name: "rows",
+    given: { ids: [1, 2, 3] },
+    async run(api, { ids }) {
+      const faulty = await isNew(api);
+      return ids.map((id: number) => ({ paid: !(faulty && id === 3) }));
+    },
+  };
+  const report = await rehearse(only(withChanges("gift-note"), rows), "old", "new");
+  assert.deepEqual(report.results[0]!.smallest!.given, { ids: [3] });
+});
+
 test("the first difference is not a harmless new field", async () => {
   const report = await rehearse(withChanges("newest-first", "gift-note"), "old", "new");
   const { first } = byName(report.results, "nightly").smallest!;
@@ -78,12 +113,25 @@ test("responses are checked against the most exact path, and unknown ones are re
       "/a/me": { get: { responses: { "200": schema("string") } } },
     },
   });
-  const ask = (path: string, body: Json, status = 200) => check({ method: "GET", path, status, body });
+  const ask = (path: string, body: Json, status = 200) => check({ method: "GET", path, status, body })?.message;
   assert.equal(ask("/a/me", "x"), undefined);
   assert.equal(ask("/a/7?b=1", 1), undefined);
   assert.equal(ask("/a/7", "x"), "body must be integer");
   assert.equal(ask("/a/7", 1, 500), "this response is not described");
   assert.equal(ask("/b", 1), "this path is not described");
+});
+
+test("an exact status wins over a range, and a range over the default", () => {
+  const schema = (type: string) => ({ content: { "application/json": { schema: { type } } } });
+  const check = responseCheck({
+    paths: { "/a": { get: { responses: { "200": schema("integer"), "2XX": schema("string"), default: schema("boolean") } } } },
+  });
+  const ask = (status: number, body: Json) => check({ method: "GET", path: "/a", status, body })?.message;
+  assert.equal(ask(200, 1), undefined);
+  assert.equal(ask(201, "x"), undefined);
+  assert.equal(ask(201, 1), "body must be string");
+  assert.equal(ask(500, true), undefined);
+  assert.equal(ask(500, "x"), "body must be boolean");
 });
 
 test("a new optional field breaks nobody, and is mentioned", async () => {
@@ -232,6 +280,60 @@ test("the command exits with 1 for a change, 0 without one and 2 if it cannot te
     assert.equal(result.code, 2);
     assert.match(result.err, text);
   }
+});
+
+/** Runs the command on the bakery with one invented workflow. */
+async function runBakery(oldChanges: string[], newChanges: string[], workflow: string, openapi?: Json) {
+  const folder = await mkdtemp(join(tmpdir(), "rehearsal-"));
+  const server = (changes: string[]) => ({ start: ["node", `${root}example/server.mjs`, ...changes] });
+  const config = { versions: { 1: server(oldChanges), 2: server(newChanges) }, workflows: "w.mjs" };
+  await writeFile(join(folder, "w.mjs"), `export const workflows = [{ name: "w", run: ${workflow} }];`);
+  await writeFile(join(folder, "api.json"), JSON.stringify(openapi ?? null));
+  await writeFile(join(folder, "c.json"), JSON.stringify(openapi ? { ...config, openapi: "api.json" } : config));
+  const result = await run(join(folder, "c.json"), "--old", "1", "--new", "2");
+  await rm(folder, { recursive: true });
+  return result;
+}
+
+test("without an OpenAPI description the report says that no schema was checked", async () => {
+  const lists = `async (api) => {
+    await api.post("/orders", { customer: "Ana", cents: 1 });
+    await api.post("/orders", { customer: "Ben", cents: 2 });
+    return (await api.get("/orders")).body.orders.map((o) => o.id);
+  }`;
+  const { code, out } = await runBakery([], ["newest-first"], lists);
+  assert.equal(code, 1);
+  assert.match(out, /schema +not checked/);
+  assert.doesNotMatch(out, /are valid|would have passed/);
+});
+
+test("an old schema problem is not new because the path has another id", async () => {
+  const reads = `async (api) => {
+    await api.post("/orders", { customer: "Ana", cents: 1 });
+    await api.post("/orders", { customer: "Ben", cents: 1 });
+    const listed = (await api.get("/orders")).body.orders;
+    await api.get("/orders/" + listed[0].id); // The newest order comes first only in the new version.
+    return 1;
+  }`;
+  const openapi = JSON.parse(await readFile(`${root}example/openapi.json`, "utf8"));
+  const { code, out } = await runBakery(["cents-as-text"], ["cents-as-text", "newest-first"], reads, openapi);
+  assert.match(out, /old: GET \/orders\/1 200: cents must be integer/);
+  assert.match(out, /new: GET \/orders\/2 200: cents must be integer/);
+  assert.equal(code, 0);
+});
+
+test("another status that is not described is a new problem", async () => {
+  const cancels = `async (api) => {
+    await api.post("/orders", { customer: "Ana", cents: 1 });
+    await api.post("/orders/1/cancel");
+    await api.post("/orders/1/cancel");
+    return 1;
+  }`;
+  const openapi = JSON.parse(await readFile(`${root}example/openapi.json`, "utf8"));
+  openapi.paths["/orders/{id}/cancel"].post.responses = {};
+  const { code, out } = await runBakery([], ["cancel-once"], cancels, openapi);
+  assert.match(out, /new: POST \/orders\/1\/cancel 409: this response is not described/);
+  assert.equal(code, 1);
 });
 
 test("nothing keeps running afterwards", async () => {

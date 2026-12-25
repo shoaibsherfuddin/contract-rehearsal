@@ -12,7 +12,7 @@ CHANGED   nightly bookkeeping
           booked: extra 8, 9
           cents: 7710 -> 3430
 
-          Smallest example found (23 replays):
+          Smallest example found (37 replays):
           given {"orders":[{"customer":"","cents":1},{"customer":"","cents":1}],"pageSize":1}
           1. POST /orders {"customer":"","cents":1}
           2. POST /orders {"customer":"","cents":1}
@@ -76,6 +76,8 @@ A config names a start command for each version. The server must listen on the p
 }
 ```
 
+`openapi` is optional. Without it no schema is checked, and the report says so.
+
 A workflow is what one consumer does. It returns only what matters to that consumer in the end:
 
 ```js
@@ -91,13 +93,13 @@ A workflow is what one consumer does. It returns only what matters to that consu
 }
 ```
 
-The exit code fits a CI step: **0** if nothing changed for anybody, **1** if a consumer gets another result or the new version breaks the schema, and **2** if it cannot tell. [This repository's own CI](.github/workflows/check.yml) requires a 0 for the repaired version and a 1 for the broken one.
+The exit code fits a CI step: **0** if nothing changed for anybody, **1** if a consumer gets another result or the new version has a schema problem that the old one does not have, and **2** if it cannot tell. [This repository's own CI](.github/workflows/check.yml) requires a 0 for the repaired version and a 1 for the broken one.
 
 ## How it works
 
 - **A fresh server for every replay.** Nothing is left over from the last one.
 - **The old version is played twice.** If the two results differ, the workflow depends on chance or time, and it is reported as unstable instead of being blamed on the new version.
-- **Shrinking** leaves out parts of lists, and makes numbers smaller and texts shorter, as long as the old version works and the new one fails in the same way. It stops when no single step helps, or after 200 replays. That is a small example, not always the smallest one possible.
+- **Shrinking** leaves out parts of lists, and makes numbers smaller and texts shorter, as long as the old version works and the new one fails in the same way. That means it gives up with the same error, or what its consumer ends up with again has at least one difference at the same place and of the same kind as one in the original example. The kind is the JSON type of the old value and of the new value (missing counts as its own type), and list positions in the place are ignored. It stops when no single step helps, or after 200 replays. That is a small example, not always the smallest one possible.
 - **Results are compared, not responses.** Comparing all responses would report every new field, and the reader would soon stop looking. The first different response is only used to explain a changed result.
 
 ## Limits
@@ -105,7 +107,9 @@ The exit code fits a CI step: **0** if nothing changed for anybody, **1** if a c
 - It needs an API that can start on your machine with an empty state. Outside services must be replaced.
 - Results that contain times or random ids are unstable until the workflow leaves them out.
 - Workflows are code and run with your rights, like tests. Only use ones you trust.
-- The schema check covers JSON responses in OpenAPI 3.1, not requests or headers.
+- The schema check covers JSON responses in OpenAPI 3.1, not requests or headers. A response is looked up by its exact status, then by a range such as `2XX`, then `default`.
+- A schema problem that the old version already has is not held against the new one. Problems are matched by method, path template such as `/orders/{id}` and what is wrong, and for a response that is not described also by its status.
+- While shrinking, two faults at the same place and of the same kind, say two wrong numbers in one field, cannot be told apart.
 - Requests are sent one after another as the workflow makes them. It does not look for races or measure speed.
 
 MIT license. The bakery, its orders and its customers are invented. [Ajv](https://ajv.js.org) does the schema validation.

@@ -17,31 +17,54 @@ function surplus(a: Json[], b: Json[]): string[] {
   return found.sort((x, y) => Number(x) - Number(y) || (x < y ? -1 : x > y ? 1 : 0));
 }
 
-/** The differences in words, one per place. With `ignoreAdded`, new fields of objects are fine. */
-export function differences(a: Json | undefined, b: Json | undefined, ignoreAdded = false, at = ""): string[] {
-  const say = (what: string) => [at ? `${at}: ${what}` : what];
-  const inside = (key: string | number) => (at ? `${at}.${key}` : String(key));
+const typeOf = (value: Json | undefined) =>
+  value === undefined ? "missing" : value === null ? "null" : Array.isArray(value) ? "list" : typeof value;
+
+export interface Difference {
+  text: string;
+  /** Where it is, without list positions, and the type of the old and of the new value. */
+  kinds: string[];
+}
+
+/** One difference per place. With `ignoreAdded`, new fields of objects are fine. */
+export function compareValues(
+  a: Json | undefined,
+  b: Json | undefined,
+  ignoreAdded = false,
+  at: (string | number)[] = [],
+): Difference[] {
+  const place = at.map((key) => (typeof key === "number" ? null : key));
+  const kind = (x: Json | undefined, y: Json | undefined, where = place) => JSON.stringify([where, typeOf(x), typeOf(y)]);
+  const say = (what: string, kinds: string[]) => [{ text: at.length ? `${at.join(".")}: ${what}` : what, kinds }];
   if (isList(a) && isList(b)) {
     const missing = surplus(a, b);
     const extra = surplus(b, a);
+    const items = [...place, null];
     if (missing.length || extra.length) {
+      const kinds = (values: string[], side: (v: Json) => string) => values.map((v) => side(JSON.parse(v)));
       return [
-        ...(missing.length ? say(`missing ${missing.join(", ")}`) : []),
-        ...(extra.length ? say(`extra ${extra.join(", ")}`) : []),
+        ...(missing.length
+          ? say(`missing ${missing.join(", ")}`, kinds(missing, (v) => kind(v, undefined, items)))
+          : []),
+        ...(extra.length ? say(`extra ${extra.join(", ")}`, kinds(extra, (v) => kind(undefined, v, items))) : []),
       ];
     }
     const [before, after] = [a.map(text).join(", "), b.map(text).join(", ")];
-    return before === after ? [] : say(`other order: ${before} -> ${after}`);
+    return before === after ? [] : say(`other order: ${before} -> ${after}`, [kind(a, b)]);
   }
   if (Array.isArray(a) && Array.isArray(b)) {
     return Array.from({ length: Math.max(a.length, b.length) }).flatMap((_, i) =>
-      differences(a[i], b[i], ignoreAdded, inside(i)),
+      compareValues(a[i], b[i], ignoreAdded, [...at, i]),
     );
   }
   if (isObject(a) && isObject(b)) {
     return [...new Set([...Object.keys(a), ...Object.keys(b)])].flatMap((key) =>
-      ignoreAdded && !Object.hasOwn(a, key) ? [] : differences(a[key], b[key], ignoreAdded, inside(key)),
+      ignoreAdded && !Object.hasOwn(a, key) ? [] : compareValues(a[key], b[key], ignoreAdded, [...at, key]),
     );
   }
-  return text(a) === text(b) ? [] : say(`${text(a)} -> ${text(b)}`);
+  return text(a) === text(b) ? [] : say(`${text(a)} -> ${text(b)}`, [kind(a, b)]);
 }
+
+/** The differences in words. */
+export const differences = (a: Json | undefined, b: Json | undefined, ignoreAdded = false): string[] =>
+  compareValues(a, b, ignoreAdded).map((d) => d.text);

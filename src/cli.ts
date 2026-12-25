@@ -25,9 +25,10 @@ function print(report: Report): void {
   }
   say();
   for (const problem of report.invalid) say(`schema    ${problem}`);
-  if (!report.invalid.length) say(`schema    all ${report.responses} responses are valid`);
+  if (!report.checked) say('schema    not checked: the config names no "openapi" file');
+  else if (!report.invalid.length) say(`schema    all ${report.responses} responses are valid`);
   if (report.added.length) say(`new field ${report.added.join(", ")}`);
-  if (!report.invalid.length && report.results.some((r) => r.verdict === "changed")) {
+  if (report.checked && !report.invalid.length && report.results.some((r) => r.verdict === "changed")) {
     say("\nA schema check alone would have passed.");
   }
 }
@@ -43,9 +44,7 @@ async function main(): Promise<number> {
   if (positionals.length !== 1 || !values.old || !values.new) throw new Error(USAGE);
   const report = await rehearse(await loadConfig(positionals[0]!), values.old, values.new);
   print(report);
-  const known = new Set(report.invalid.filter((p) => p.startsWith("old: ")).map((p) => p.slice(5)));
-  const broken = report.invalid.some((p) => p.startsWith("new: ") && !known.has(p.slice(5)));
-  if (broken || report.results.some((r) => r.verdict === "changed")) return 1;
+  if (report.broken || report.results.some((r) => r.verdict === "changed")) return 1;
   return report.results.every((r) => r.verdict === "same") ? 0 : 2;
 }
 
