@@ -1,0 +1,9 @@
+{
+  "versions": {
+    "1": { "start": ["node", "server.mjs"] },
+    "2": { "start": ["node", "server.mjs", "gift-note", "newest-first", "cancel-once"] },
+    "2-fixed": { "start": ["node", "server.mjs", "gift-note"] }
+  },
+  "openapi": "openapi.json",
+  "workflows": "workflows.mjs"
+}
